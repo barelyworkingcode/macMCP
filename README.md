@@ -1,6 +1,6 @@
 # macMCP
 
-Standalone Swift MCP server exposing macOS-native tools via stdio. 51 tools across 13 services. No external dependencies.
+Standalone Swift MCP server exposing macOS-native tools via stdio. 56 tools across 14 services. No external dependencies.
 
 ## Tools
 
@@ -84,6 +84,17 @@ Standalone Swift MCP server exposing macOS-native tools via stdio. 51 tools acro
 |------|-------------|
 | `shortcuts_list` | List available shortcuts |
 | `shortcuts_run` | Run a shortcut by name |
+
+### Notes (read-only)
+| Tool | Description |
+|------|-------------|
+| `notes_list_accounts` | List Notes accounts this client may reach |
+| `notes_list_folders` | List Notes folders (`Account/Folder` paths) |
+| `notes_list` | List notes (id, title, folder, dates), newest first; no body |
+| `notes_get` | Get one note's body as text or HTML (locked notes are never read) |
+| `notes_search` | Search notes by title, optionally body, with snippets |
+
+Notes is driven through JXA and needs an Automation grant for Notes, reported by `permissions_check` as `automation (Notes)`. Scoped by `notes_accounts` / `notes_folders`.
 
 ### Utilities
 | Tool | Description |

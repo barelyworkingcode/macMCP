@@ -19,7 +19,29 @@ enum ContactsService {
         CNContactPhoneNumbersKey as CNKeyDescriptor,
         CNContactEmailAddressesKey as CNKeyDescriptor,
         CNContactPostalAddressesKey as CNKeyDescriptor,
+        // Read-only birthday. `CNContactBirthdayKey` needs no restricted
+        // entitlement (unlike notes above), and it is fetched on every path
+        // because a handler cannot know in advance whether `contactDict` will
+        // be asked for it.
+        CNContactBirthdayKey as CNKeyDescriptor,
     ]
+
+    /// A contact's birthday as ISO text, or nil when none is set.
+    ///
+    /// `YYYY-MM-DD` when the card carries a year, `--MM-DD` (the ISO 8601 /
+    /// vCard form for a year-less date) when it does not -- Contacts allows
+    /// either and a made-up year would be a wrong fact. Pure, so it is tested
+    /// without a `CNContactStore`.
+    static func birthdayString(_ components: DateComponents?) -> String? {
+        guard let components, let month = components.month, let day = components.day,
+              (1...12).contains(month), (1...31).contains(day) else { return nil }
+        // Contacts uses year 1604 (Apple) or 0/1 for "no year" on some cards;
+        // treat anything that is not a plausible year as absent.
+        if let year = components.year, (1...9999).contains(year), year != 1604 {
+            return String(format: "%04d-%02d-%02d", year, month, day)
+        }
+        return String(format: "--%02d-%02d", month, day)
+    }
 
     // MARK: - Registration
 
@@ -33,7 +55,7 @@ enum ContactsService {
 
         registry.register(MCPTool(
             name: "contacts_list",
-            description: "Search or list contacts. Returns id, name, phones, emails, and addresses. "
+            description: "Search or list contacts. Returns id, name, phones, emails, addresses, and birthday when set (YYYY-MM-DD, or --MM-DD when the card has no year). "
                 + "There is no limit or paging: omitting query returns the whole address book. "
                 + "When this client's access profile carries a contacts resource scope, this lists the "
                 + "cards in the contact accounts that scope names and nothing else — including cards "
@@ -47,7 +69,7 @@ enum ContactsService {
         registry.register(MCPTool(
             name: "contacts_get",
             description: "Get one contact by id. Returns the same fields contacts_list returns (id, first and last "
-                + "name, organization, job title, phones, emails, postal addresses); contact notes are never read.",
+                + "name, organization, job title, phones, emails, postal addresses, and birthday when set as YYYY-MM-DD or --MM-DD when the card has no year); contact notes are never read.",
             inputSchema: schema(properties: [
                 "id": stringProp("Contact id from contacts_list results"),
             ], required: ["id"]),
@@ -191,6 +213,10 @@ enum ContactsService {
             dict["job_title"] = contact.jobTitle
         }
         // contact.note intentionally not read; see fetchKeys note.
+        if contact.isKeyAvailable(CNContactBirthdayKey),
+           let birthday = birthdayString(contact.birthday) {
+            dict["birthday"] = birthday
+        }
         if !contact.phoneNumbers.isEmpty {
             dict["phones"] = contact.phoneNumbers.map { labeled in
                 var entry: [String: String] = ["value": labeled.value.stringValue]

@@ -41,6 +41,8 @@ import Foundation
 ///   `reminder_lists` by `ScopedRows` (`Services/EventKitScope.swift`), which
 ///   applies the reconciliation rule at every one of the six tools those four
 ///   govern -- `CalendarRemindersScopeWiringTests` says so tool by tool;
+/// * `notes_accounts` and `notes_folders` by `NotesService.gate`, which every
+///   `notes_*` tool goes through (`NotesScopeTests`);
 /// * `contact_accounts` and `contact_groups` by `ContactsService.gate`, which
 ///   all ten `contacts_*` tools go through;
 /// * `mail_accounts` and `mail_mailboxes` by `MailScope` and the generated
@@ -70,7 +72,7 @@ let macmcpContextSchema: JSONObject = {
 /// entry (or entries) here plus, for an enumerable field, a function that lists
 /// its values; everything else comes from `ResourceScope`.
 let scopeFields: [ScopeField] = mailScopeFields + calendarScopeFields
-    + contactsScopeFields + remindersScopeFields
+    + contactsScopeFields + remindersScopeFields + notesScopeFields
 
 /// The same list, ordered by name, for anything that has to be stable across
 /// declaration edits -- `cacheFingerprint`'s slot order, above all, since a
@@ -385,6 +387,43 @@ private let remindersScopeFields: [ScopeField] = [
         dependsOn: ["reminder_accounts"],
         enumerate: { values in
             RemindersService.enumerateLists(accountFilter: values?["reminder_accounts"]?.stringsValue)
+        }
+    )
+]
+
+// MARK: - Notes
+//
+// Declared and enforced in the same change (`NotesService.gate`, on the
+// `ScopedRows` seam calendars and reminders use). The two fields have the
+// calendar / reminders shape -- an account and a folder inside it, the second
+// `depends_on` the first, values written `Account/Folder` -- and both govern
+// every `notes_*` tool, because *a note is always in a folder*: scoping folders
+// scopes notes, so (unlike contacts) there is no note the pair cannot describe.
+//
+// A nested folder is `Account/Parent/Child`; the account is the first segment
+// only when it names an account, and the value is matched whole, never split
+// (a folder name may contain `/`), exactly as `ScopePath` documents.
+private let notesScopeFields: [ScopeField] = [
+    ScopeField(
+        name: "notes_accounts",
+        noun: "notes account",
+        description: "Apple Notes accounts this client may reach — iCloud, On My Mac, or an Exchange "
+            + "or IMAP account. A client sees no folder and no note outside these accounts.",
+        appliesTo: ["notes_*"],
+        enumerate: { _ in NotesService.enumerateAccounts() }
+    ),
+    ScopeField(
+        name: "notes_folders",
+        noun: "notes folder",
+        description: "Notes folders this client may read, each written as Account/Folder — for "
+            + "example “iCloud/Recipes”, or “iCloud/Work/Projects” for a nested folder. The "
+            + "account is part of the value because a folder name on its own does not identify "
+            + "one: two accounts can each hold a folder called Notes, and a bare name would "
+            + "silently grant both. Choose these from the list rather than typing them.",
+        appliesTo: ["notes_*"],
+        dependsOn: ["notes_accounts"],
+        enumerate: { values in
+            NotesService.enumerateFolders(accountFilter: values?["notes_accounts"]?.stringsValue)
         }
     )
 ]

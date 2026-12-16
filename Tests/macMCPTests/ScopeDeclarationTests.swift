@@ -191,6 +191,7 @@ final class ScopeDeclarationTests: XCTestCase {
         RemindersService.register(registry)
         MailService.register(registry)
         MessagesService.register(registry)
+        NotesService.register(registry)
         WebService.register(registry)
         CaptureService.register(registry)
         UtilitiesService.register(registry)

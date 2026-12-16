@@ -76,6 +76,15 @@ final class ToolAnnotationTests: XCTestCase {
         "mail_clear_scan_cache": (false, false),
         "mail_mark_read": (false, false),
 
+        // Notes -- Apple Notes through JXA, read-only by construction (no
+        // generated script writes; `NotesServiceTests` pins that). Local
+        // store, replication not counted -- the Mail reading.
+        "notes_list_accounts": (true, false),
+        "notes_list_folders": (true, false),
+        "notes_list": (true, false),
+        "notes_get": (true, false),
+        "notes_search": (true, false),
+
         // Maps -- geocoding and Maps.app reach Apple; the directions tool is
         // string formatting and reaches nothing.
         "maps_search": (true, true),
@@ -127,6 +136,7 @@ final class ToolAnnotationTests: XCTestCase {
         CaptureService.register(registry)
         MailService.register(registry)
         MessagesService.register(registry)
+        NotesService.register(registry)
         ShortcutsService.register(registry)
         UtilitiesService.register(registry)
         WeatherService.register(registry)
@@ -138,7 +148,7 @@ final class ToolAnnotationTests: XCTestCase {
 
     func testTheToolSurfaceIsExactlyTheTable() {
         let registered = Set(Self.fullRegistry().allTools().map(\.name))
-        XCTAssertEqual(registered.count, 51, "the tool count changed")
+        XCTAssertEqual(registered.count, 56, "the tool count changed")
         XCTAssertEqual(
             registered.subtracting(Self.expected.keys).sorted(), [],
             "registered but unclassified: decide what these reach before shipping them"
@@ -248,7 +258,7 @@ final class ToolAnnotationWireTests: StdioServerTestCase {
 
     func testEveryToolOnTheWireCarriesBothHintsAsBooleans() throws {
         let tools = try listedTools()
-        XCTAssertEqual(tools.count, 51)
+        XCTAssertEqual(tools.count, 56)
         for tool in tools {
             let name = try XCTUnwrap(tool["name"] as? String)
             let annotations = try XCTUnwrap(
