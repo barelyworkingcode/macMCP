@@ -30,8 +30,10 @@ final class VoiceMemosServiceTests: XCTestCase {
         transcribed = box("ftyp", Data("M4A ".utf8) + Data(count: 4)) + largeBox("mdat", audio)
             + toEndBox("moov", box("trak", box("udta", box("tsrp", Data(json.utf8)))))
         try transcribed.write(to: store.appendingPathComponent("spoken.m4a"))
+        // Valid transcript JSON, but past the 10 MiB cap once padded.
+        let oversized = Data(repeating: 0x20, count: VoiceMemosService.maxTranscriptBytes) + Data(json.utf8)
         try (box("ftyp", Data("M4A ".utf8) + Data(count: 4))
-            + box("moov", box("udta", box("tsrp", Data("not json".utf8)))))
+            + box("moov", box("udta", box("tsrp", oversized))))
             .write(to: store.appendingPathComponent("broken.m4a"))
 
         XCTAssertEqual(sqlite3_open(store.appendingPathComponent("CloudRecordings.db").path, &writer), SQLITE_OK)
