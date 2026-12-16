@@ -100,6 +100,12 @@ final class ToolAnnotationTests: XCTestCase {
         "messages_send": (false, true),
         "messages_save_attachment": (false, false),
 
+        // Voice Memos -- SQLite and .m4a files already on this disk; export
+        // copies one to another file on this disk.
+        "voicememos_list": (true, false),
+        "voicememos_get_transcript": (true, false),
+        "voicememos_export": (false, false),
+
         // System
         "permissions_check": (true, false),
 
@@ -137,6 +143,7 @@ final class ToolAnnotationTests: XCTestCase {
         MailService.register(registry)
         MessagesService.register(registry)
         NotesService.register(registry)
+        VoiceMemosService.register(registry)
         ShortcutsService.register(registry)
         UtilitiesService.register(registry)
         WeatherService.register(registry)
@@ -148,7 +155,7 @@ final class ToolAnnotationTests: XCTestCase {
 
     func testTheToolSurfaceIsExactlyTheTable() {
         let registered = Set(Self.fullRegistry().allTools().map(\.name))
-        XCTAssertEqual(registered.count, 56, "the tool count changed")
+        XCTAssertEqual(registered.count, 59, "the tool count changed")
         XCTAssertEqual(
             registered.subtracting(Self.expected.keys).sorted(), [],
             "registered but unclassified: decide what these reach before shipping them"
@@ -258,7 +265,7 @@ final class ToolAnnotationWireTests: StdioServerTestCase {
 
     func testEveryToolOnTheWireCarriesBothHintsAsBooleans() throws {
         let tools = try listedTools()
-        XCTAssertEqual(tools.count, 56)
+        XCTAssertEqual(tools.count, 59)
         for tool in tools {
             let name = try XCTUnwrap(tool["name"] as? String)
             let annotations = try XCTUnwrap(

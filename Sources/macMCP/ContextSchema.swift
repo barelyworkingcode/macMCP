@@ -213,7 +213,7 @@ private let mailScopeFields: [ScopeField] = [
         source: .projectPath,
         appliesTo: [
             "mail_save_attachment", "capture_screenshot", "capture_audio", "utilities_play_sound",
-            "messages_save_attachment"
+            "messages_save_attachment", "voicememos_export"
         ]
     )
 ]

@@ -134,7 +134,7 @@ final class ScopeDeclarationTests: XCTestCase {
             dirs["applies_to"]?.stringsValue,
             [
                 "mail_save_attachment", "capture_screenshot", "capture_audio", "utilities_play_sound",
-                "messages_save_attachment"
+                "messages_save_attachment", "voicememos_export"
             ]
         )
         for excluded in ["mail_send", "mail_create_draft", "mail_get_source", "messages_send"] {
@@ -192,6 +192,7 @@ final class ScopeDeclarationTests: XCTestCase {
         MailService.register(registry)
         MessagesService.register(registry)
         NotesService.register(registry)
+        VoiceMemosService.register(registry)
         WebService.register(registry)
         CaptureService.register(registry)
         UtilitiesService.register(registry)

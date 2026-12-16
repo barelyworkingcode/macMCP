@@ -28,6 +28,7 @@ Entry point initialises `NSApplication` (`.prohibited` -- no dock icon) for macO
 | Mail | 14 | JXA via `/usr/bin/osascript -l JavaScript` |
 | Notes | 5 | JXA via `/usr/bin/osascript -l JavaScript`, read-only |
 | Messages | 5 | SQLite3 on `~/Library/Messages/chat.db` (read), AppleScript (send) |
+| Voice Memos | 3 | SQLite3 on `CloudRecordings.db` (read-only, through the WAL), `tsrp` transcript box in each `.m4a` |
 | Shortcuts | 2 | `/usr/bin/shortcuts` CLI |
 | Utilities | 1 | `/usr/bin/afplay` |
 | Weather | 3 | `api.open-meteo.com` (free, no key) |

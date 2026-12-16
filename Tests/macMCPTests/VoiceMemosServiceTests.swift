@@ -1,0 +1,144 @@
+import Foundation
+import SQLite3
+import XCTest
+@testable import macmcp
+
+/// The three Voice Memos tools against a synthetic `CloudRecordings.db` (WAL
+/// mode, with one row still only in the `-wal` file) and synthetic `.m4a`
+/// files, one carrying a `tsrp` transcript box behind a 64-bit `mdat` header.
+final class VoiceMemosServiceTests: XCTestCase {
+    private var savedDir = ""
+    private var dir: URL!
+    private var writer: OpaquePointer?
+    private var transcribed = Data()
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        savedDir = VoiceMemosService.recordingsDir
+        dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macmcp-voicememos-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let json = #"{"attributedString":{"attributeTable":[{"timeRange":[0,0.5]},{"timeRange":[0.5,1]}],"runs":["Hello",0," world.",1]},"locale":{"identifier":"en_US","current":0}}"#
+        let audio = Data(repeating: 0xAB, count: 64)
+        try (box("ftyp", Data("M4A ".utf8) + Data(count: 4)) + box("mdat", audio)
+            + box("moov", box("trak", box("udta", Data()))))
+            .write(to: dir.appendingPathComponent("plain.m4a"))
+        transcribed = box("ftyp", Data("M4A ".utf8) + Data(count: 4)) + largeBox("mdat", audio)
+            + box("moov", box("trak", box("udta", box("tsrp", Data(json.utf8)))))
+        try transcribed.write(to: dir.appendingPathComponent("spoken.m4a"))
+
+        XCTAssertEqual(sqlite3_open(dir.appendingPathComponent("CloudRecordings.db").path, &writer), SQLITE_OK)
+        exec("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE ZFOLDER (Z_PK INTEGER PRIMARY KEY, ZENCRYPTEDNAME TEXT);
+            CREATE TABLE ZCLOUDRECORDING (
+                Z_PK INTEGER PRIMARY KEY, ZDATE REAL, ZDURATION REAL, ZCUSTOMLABEL TEXT,
+                ZENCRYPTEDTITLE TEXT, ZPATH TEXT, ZFOLDER INTEGER, ZEVICTIONDATE REAL
+            );
+            INSERT INTO ZFOLDER VALUES (1, 'Work');
+            INSERT INTO ZCLOUDRECORDING VALUES (1, \(seconds("2026-11-20")), 12.5, 'Groceries', NULL, 'plain.m4a', NULL, NULL);
+            INSERT INTO ZCLOUDRECORDING VALUES (2, \(seconds("2026-12-02")), 182.4, NULL, 'Standup notes', 'spoken.m4a', 1, NULL);
+            INSERT INTO ZCLOUDRECORDING VALUES (3, \(seconds("2026-11-25")), 60, NULL, 'Standup retro', 'plain.m4a', 1, NULL);
+            INSERT INTO ZCLOUDRECORDING VALUES (4, \(seconds("2026-12-05")), 5, NULL, 'Deleted', 'plain.m4a', NULL, \(seconds("2026-12-06")));
+            PRAGMA wal_checkpoint(TRUNCATE);
+            PRAGMA wal_autocheckpoint=0;
+            INSERT INTO ZCLOUDRECORDING VALUES (5, \(seconds("2026-12-10")), 30, NULL, 'Idea', 'plain.m4a', NULL, NULL);
+            """)
+        VoiceMemosService.recordingsDir = dir.path
+    }
+
+    override func tearDownWithError() throws {
+        VoiceMemosService.recordingsDir = savedDir
+        sqlite3_close(writer)
+        try? FileManager.default.removeItem(at: dir)
+        try super.tearDownWithError()
+    }
+
+    func testListNewestFirstFiltersAndSeesWALRows() throws {
+        let all = try call("voicememos_list", [:])["recordings"] as? [[String: Any]]
+        // 5 is only in the -wal file; 4 is in Recently Deleted.
+        XCTAssertEqual(all?.compactMap { $0["recording_id"] as? Int }, [5, 2, 3, 1])
+        XCTAssertEqual(all?[1]["title"] as? String, "Standup notes")
+        XCTAssertEqual(all?[1]["folder"] as? String, "Work")
+        XCTAssertEqual(all?[1]["duration_seconds"] as? Double, 182.4)
+        XCTAssertEqual(all?[1]["date"] as? String, "2026-12-02T00:00:00Z")
+
+        let filtered = try call("voicememos_list", [
+            "query": .string("standup"), "folder": .string("work"),
+            "since": .string("2026-12-01"), "limit": .int(1)
+        ])["recordings"] as? [[String: Any]]
+        XCTAssertEqual(filtered?.compactMap { $0["recording_id"] as? Int }, [2])
+    }
+
+    func testTranscriptEmbeddedAndAbsent() throws {
+        let spoken = try call("voicememos_get_transcript", ["recording_id": .int(2)])
+        let transcript = spoken["transcript"] as? [String: Any]
+        XCTAssertEqual(transcript?["text"] as? String, "Hello world.")
+        XCTAssertEqual(transcript?["locale"] as? String, "en_US")
+
+        let plain = try call("voicememos_get_transcript", ["recording_id": .int(1)])
+        XCTAssertTrue(plain["transcript"] is NSNull)
+        XCTAssertEqual(plain["note"] as? String, "this recording has no embedded transcript")
+    }
+
+    func testExportCopiesIntoFileDirsAndRefusesOutside() throws {
+        let out = dir.appendingPathComponent("out")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let realOut = out.resolvingSymlinksInPath().path
+        let meta: JSONObject = ["project_id": .string("prof_test"), "file_dirs": .array([.string(realOut)])]
+
+        let destination = "\(realOut)/memo.m4a"
+        let saved = try call("voicememos_export", [
+            "recording_id": .int(2), "destination": .string(destination)
+        ], meta: meta)
+        XCTAssertEqual(saved["bytes_saved"] as? Int, transcribed.count)
+        XCTAssertEqual(FileManager.default.contents(atPath: destination), transcribed)
+
+        let outside = dir.appendingPathComponent("outside.m4a").path
+        let refused = registry().call(
+            name: "voicememos_export",
+            arguments: ["recording_id": .int(2), "destination": .string(outside)],
+            meta: meta
+        )
+        XCTAssertEqual(refused.meta?["scope_violation"], .bool(true))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outside))
+    }
+
+    // MARK: - Fixture helpers
+
+    private func registry() -> ToolRegistry {
+        let registry = ToolRegistry()
+        VoiceMemosService.register(registry)
+        return registry
+    }
+
+    private func call(_ name: String, _ arguments: JSONObject, meta: JSONObject? = nil) throws -> [String: Any] {
+        let result = registry().call(name: name, arguments: arguments, meta: meta)
+        let text = result.content.first?.text ?? ""
+        XCTAssertNotEqual(result.isError, true, text)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    }
+
+    private func exec(_ sql: String) {
+        XCTAssertEqual(sqlite3_exec(writer, sql, nil, nil, nil), SQLITE_OK, String(cString: sqlite3_errmsg(writer)))
+    }
+
+    /// Core Data's unit: seconds since 2001-01-01.
+    private func seconds(_ day: String) -> Double {
+        MessagesService.parseSince(day)!.timeIntervalSinceReferenceDate
+    }
+
+    private func box(_ type: String, _ payload: Data) -> Data {
+        bigEndian(UInt32(8 + payload.count)) + Data(type.utf8) + payload
+    }
+
+    /// A box with a 64-bit size (`size == 1`), as a long recording's `mdat` has.
+    private func largeBox(_ type: String, _ payload: Data) -> Data {
+        bigEndian(UInt32(1)) + Data(type.utf8) + bigEndian(UInt64(16 + payload.count)) + payload
+    }
+
+    private func bigEndian<T: FixedWidthInteger>(_ value: T) -> Data {
+        withUnsafeBytes(of: value.bigEndian) { Data($0) }
+    }
+}

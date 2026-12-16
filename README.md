@@ -1,6 +1,6 @@
 # macMCP
 
-Standalone Swift MCP server exposing macOS-native tools via stdio. 56 tools across 14 services. No external dependencies.
+Standalone Swift MCP server exposing macOS-native tools via stdio. 59 tools across 15 services. No external dependencies.
 
 ## Tools
 
@@ -79,6 +79,13 @@ Standalone Swift MCP server exposing macOS-native tools via stdio. 56 tools acro
 | `messages_send` | Send an iMessage (text, reliable; an image, verified NOT reliable on this VM -- see CLAUDE.md), confirmed against chat.db rather than just that the request didn't error |
 | `messages_save_attachment` | Save an image attachment to disk |
 
+### Voice Memos
+| Tool | Description |
+|------|-------------|
+| `voicememos_list` | List recordings, filtered by title, folder and date |
+| `voicememos_get_transcript` | Get the transcript Apple embedded in a recording |
+| `voicememos_export` | Copy a recording's .m4a audio to disk |
+
 ### Shortcuts
 | Tool | Description |
 |------|-------------|
@@ -133,6 +140,7 @@ Grant these in System Settings > Privacy & Security as needed:
 - **Reminders** -- Reminders access
 - **Location** -- Location Services (on first use, macOS will prompt to allow; click **Allow**)
 - **Messages** -- Full Disk Access (reads `chat.db` directly, for `messages_list_chats`/`messages_get_chat`/`messages_search`) and Automation permission for Messages.app (`messages_send`, which drives it via AppleScript)
+- **Voice Memos** -- Full Disk Access (reads the Voice Memos database and recordings directly)
 - **Mail** -- Automation permission for Mail.app (uses JXA)
 
 ## Build & Install
@@ -177,7 +185,7 @@ Add to your MCP client config (e.g. `claude_desktop_config.json`):
 
 ## Related Projects
 
-macMCP is part of a set of projects that combine to give LLMs secure access to macOS. Each works independently, but together they form a complete stack: **Eve** provides the LLM chat interface, **Relay** handles orchestration and security, and **macMCP** exposes native macOS capabilities. Register macMCP with Relay, and any MCP client (including Eve) gains access to its 50 tools -- scoped by per-token permissions so different projects can have different access levels.
+macMCP is part of a set of projects that combine to give LLMs secure access to macOS. Each works independently, but together they form a complete stack: **Eve** provides the LLM chat interface, **Relay** handles orchestration and security, and **macMCP** exposes native macOS capabilities. Register macMCP with Relay, and any MCP client (including Eve) gains access to its 59 tools -- scoped by per-token permissions so different projects can have different access levels.
 
 - **[Relay](https://github.com/barelyworkingcode/relay)** -- MCP orchestrator for macOS. macMCP self-registers with Relay via `relay mcp register`, and Relay proxies its tools through a single token-authenticated connection with per-tool permissions.
 - **[fsMCP](https://github.com/barelyworkingcode/fsmcp)** -- Cross-platform file system MCP server (read, write, edit, glob, grep, bash). Complements macMCP's macOS-native tools with file manipulation capabilities.

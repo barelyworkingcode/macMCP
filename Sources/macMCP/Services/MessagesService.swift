@@ -52,7 +52,7 @@ enum MessagesService {
     /// rather than passed through -- SQLite reads a negative LIMIT as "no
     /// limit", which would make a negative value a way to dump the whole
     /// table past the documented default.
-    private static func boundedLimit(_ args: JSONObject?, key: String, default def: Int) -> Int32 {
+    static func boundedLimit(_ args: JSONObject?, key: String, default def: Int) -> Int32 {
         let raw: Double
         switch args?[key] {
         case .int(let i): raw = Double(i)
