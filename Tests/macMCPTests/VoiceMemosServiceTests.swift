@@ -30,6 +30,9 @@ final class VoiceMemosServiceTests: XCTestCase {
         transcribed = box("ftyp", Data("M4A ".utf8) + Data(count: 4)) + largeBox("mdat", audio)
             + toEndBox("moov", box("trak", box("udta", box("tsrp", Data(json.utf8)))))
         try transcribed.write(to: store.appendingPathComponent("spoken.m4a"))
+        try (box("ftyp", Data("M4A ".utf8) + Data(count: 4))
+            + box("moov", box("udta", box("tsrp", Data("not json".utf8)))))
+            .write(to: store.appendingPathComponent("broken.m4a"))
 
         XCTAssertEqual(sqlite3_open(store.appendingPathComponent("CloudRecordings.db").path, &writer), SQLITE_OK)
         exec("""
@@ -47,6 +50,7 @@ final class VoiceMemosServiceTests: XCTestCase {
             INSERT INTO ZCLOUDRECORDING VALUES (6, \(seconds("2026-12-04")), 90, NULL, 'Standup sync', 'plain.m4a', 1, NULL);
             INSERT INTO ZCLOUDRECORDING VALUES (7, \(seconds("2026-12-03")), 40, NULL, 'Lunch', 'plain.m4a', 1, NULL);
             INSERT INTO ZCLOUDRECORDING VALUES (8, \(seconds("2026-12-06")), 20, NULL, 'Standup at home', 'plain.m4a', NULL, NULL);
+            INSERT INTO ZCLOUDRECORDING VALUES (9, \(seconds("2026-11-01")), 3, NULL, 'Broken', 'broken.m4a', NULL, NULL);
             PRAGMA wal_checkpoint(TRUNCATE);
             PRAGMA wal_autocheckpoint=0;
             INSERT INTO ZCLOUDRECORDING VALUES (5, \(seconds("2026-12-10")), 30, NULL, 'Idea', 'plain.m4a', NULL, NULL);
@@ -64,7 +68,7 @@ final class VoiceMemosServiceTests: XCTestCase {
     func testListNewestFirstFiltersAndSeesWALRows() throws {
         let all = try call("voicememos_list", [:])["recordings"] as? [[String: Any]]
         // 5 is only in the -wal file; 4 is in Recently Deleted.
-        XCTAssertEqual(all?.compactMap { $0["recording_id"] as? Int }, [5, 8, 6, 7, 2, 3, 1])
+        XCTAssertEqual(all?.compactMap { $0["recording_id"] as? Int }, [5, 8, 6, 7, 2, 3, 1, 9])
         XCTAssertEqual(all?[4]["title"] as? String, "Standup notes")
         XCTAssertEqual(all?[4]["folder"] as? String, "Work")
         XCTAssertEqual(all?[4]["duration_seconds"] as? Double, 182.4)
@@ -91,6 +95,10 @@ final class VoiceMemosServiceTests: XCTestCase {
         let plain = try call("voicememos_get_transcript", ["recording_id": .int(1)])
         XCTAssertTrue(plain["transcript"] is NSNull)
         XCTAssertEqual(plain["note"] as? String, "this recording has no embedded transcript")
+
+        let broken = try call("voicememos_get_transcript", ["recording_id": .int(9)])
+        XCTAssertTrue(broken["transcript"] is NSNull)
+        XCTAssertEqual(broken["note"] as? String, "embedded transcript could not be read")
     }
 
     func testExportCopiesIntoFileDirsAndRefusesOutside() throws {
@@ -114,6 +122,30 @@ final class VoiceMemosServiceTests: XCTestCase {
         )
         XCTAssertEqual(refused.meta?["scope_violation"], .bool(true))
         XCTAssertFalse(FileManager.default.fileExists(atPath: outside))
+
+        // A mediated call carrying no file_dirs may not export at all.
+        let noDirs = registry().call(
+            name: "voicememos_export",
+            arguments: ["recording_id": .int(2), "destination": .string(destination)],
+            meta: ["project_id": .string("prof_test")]
+        )
+        XCTAssertEqual(noDirs.isError, true)
+
+        // Even unscoped, the store is never a destination: not directly, and
+        // not through a link that resolves into it.
+        let dbPath = store.appendingPathComponent("CloudRecordings.db").path
+        let dbBefore = FileManager.default.contents(atPath: dbPath)
+        let link = out.appendingPathComponent("store-link")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: store.path)
+        for target in [link.appendingPathComponent("spoken.m4a").path, dbPath] {
+            let intoStore = registry().call(
+                name: "voicememos_export",
+                arguments: ["recording_id": .int(1), "destination": .string(target)]
+            )
+            XCTAssertEqual(intoStore.isError, true, target)
+        }
+        XCTAssertEqual(FileManager.default.contents(atPath: dbPath), dbBefore)
+        XCTAssertEqual(FileManager.default.contents(atPath: store.appendingPathComponent("spoken.m4a").path), transcribed)
     }
 
     // MARK: - Fixture helpers

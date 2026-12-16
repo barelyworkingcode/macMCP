@@ -48,7 +48,6 @@ enum VoiceMemosService {
             if let db { sqlite3_close(db) }
             return nil
         }
-        sqlite3_busy_timeout(db, 2000)
         return db
     }
 
@@ -273,6 +272,9 @@ enum VoiceMemosService {
         case .use(let resolved): destination = resolved
         case .refuse(let message): return scopeViolationResult(message)
         case .error(let message): return errorResult(message)
+        }
+        guard destination.hasPrefix("/") else {
+            return errorResult("destination must be an absolute path")
         }
         // Resolved through symlinks, so neither the path nor a link at it can
         // land on the database, its -wal/-shm, or a recording. The `.atomic`
