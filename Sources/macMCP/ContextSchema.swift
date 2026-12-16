@@ -208,8 +208,8 @@ private let mailScopeFields: [ScopeField] = [
         noun: "directory",
         description: "Directories on this host this client may write files into and read files "
             + "from — attachments it sends, attachments and message sources it saves, screenshots "
-            + "and recordings it captures, audio files it plays, and image attachments it sends or "
-            + "saves from Messages",
+            + "and recordings it captures, audio files it plays, image attachments it sends or "
+            + "saves from Messages, and Voice Memos recordings it exports",
         source: .projectPath,
         appliesTo: [
             "mail_save_attachment", "capture_screenshot", "capture_audio", "utilities_play_sound",

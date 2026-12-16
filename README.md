@@ -84,7 +84,7 @@ Standalone Swift MCP server exposing macOS-native tools via stdio. 59 tools acro
 |------|-------------|
 | `voicememos_list` | List recordings, filtered by title, folder and date |
 | `voicememos_get_transcript` | Get the transcript Apple embedded in a recording |
-| `voicememos_export` | Copy a recording's .m4a audio to disk |
+| `voicememos_export` | Copy a recording's .m4a audio to disk. Bounded by `file_dirs` under a resource scope, never writes into the Voice Memos recordings directory, and replaces an existing file at the destination |
 
 ### Shortcuts
 | Tool | Description |

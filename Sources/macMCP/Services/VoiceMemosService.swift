@@ -48,6 +48,7 @@ enum VoiceMemosService {
             if let db { sqlite3_close(db) }
             return nil
         }
+        sqlite3_busy_timeout(db, 2000)
         return db
     }
 
@@ -79,7 +80,8 @@ enum VoiceMemosService {
         if let id { sqlite3_bind_int64(stmt, 2, id) } else { sqlite3_bind_null(stmt, 2) }
 
         var out: [Recording] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        var rc = sqlite3_step(stmt)
+        while rc == SQLITE_ROW {
             out.append(Recording(
                 id: sqlite3_column_int64(stmt, 0),
                 date: sqlite3_column_double(stmt, 1),
@@ -88,6 +90,10 @@ enum VoiceMemosService {
                 path: columnText(stmt, 4) ?? "",
                 folder: columnText(stmt, 5)
             ))
+            rc = sqlite3_step(stmt)
+        }
+        guard rc == SQLITE_DONE else {
+            return .failure(Failure("failed to query Voice Memos database: \(String(cString: sqlite3_errmsg(db)))"))
         }
         return .success(out)
     }
@@ -107,12 +113,20 @@ enum VoiceMemosService {
         }
     }
 
+    /// Whether `path`, with every symlink resolved, is `recordingsDir` or
+    /// inside it.
+    private static func insideStore(_ path: String) -> Bool {
+        if case .inside = ResourceScope.bound(path, within: [recordingsDir]) { return true }
+        return false
+    }
+
     /// Recordings sit directly in `recordingsDir`. Only the last component of
-    /// `ZPATH` is used, so a stored path can name nothing outside it.
+    /// `ZPATH` is used, and the resolved file must still be inside the store,
+    /// so neither a stored path nor a symlink in the store reaches elsewhere.
     private static func audioData(_ row: Recording) -> Result<Data, Failure> {
         let path = (recordingsDir as NSString)
             .appendingPathComponent((row.path as NSString).lastPathComponent)
-        guard !row.path.isEmpty,
+        guard !row.path.isEmpty, path != recordingsDir, insideStore(path),
               let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .alwaysMapped)
         else {
             return .failure(Failure("recording \(row.id)'s audio file is not on this Mac (it may be in iCloud only)"))
@@ -125,6 +139,8 @@ enum VoiceMemosService {
     /// The payload of the first `tsrp` box under `moov`, `moov/udta` or
     /// `moov/trak/udta`. Box sizes are read as 32-bit, 64-bit (`size == 1`)
     /// or to-the-end (`size == 0`); a size that does not fit ends the walk.
+    /// A `tsrp` box over `maxTranscriptBytes` comes back empty, which no JSON
+    /// parse accepts, so it is reported as unreadable without being copied.
     static func tsrpPayload(in data: Data) -> Data? {
         let containers: Set<String> = ["moov", "trak", "udta"]
         var ranges: [Range<Int>] = [data.startIndex..<data.endIndex]
@@ -145,13 +161,15 @@ enum VoiceMemosService {
                 }
                 guard size >= header, size <= range.upperBound - offset else { break }
                 let body = (offset + header)..<(offset + size)
-                if type == "tsrp" { return data.subdata(in: body) }
+                if type == "tsrp" { return body.count > maxTranscriptBytes ? Data() : data.subdata(in: body) }
                 if containers.contains(type) { ranges.append(body) }
                 offset += size
             }
         }
         return nil
     }
+
+    static let maxTranscriptBytes = 10 * 1024 * 1024
 
     private static func readUInt(_ data: Data, at offset: Int, bytes: Int) -> UInt64 {
         data[offset..<(offset + bytes)].reduce(0) { $0 << 8 | UInt64($1) }
@@ -256,6 +274,13 @@ enum VoiceMemosService {
         case .refuse(let message): return scopeViolationResult(message)
         case .error(let message): return errorResult(message)
         }
+        // Resolved through symlinks, so neither the path nor a link at it can
+        // land on the database, its -wal/-shm, or a recording. The `.atomic`
+        // write below renames over `destination`, replacing a link there
+        // rather than writing through it.
+        if insideStore(destination) {
+            return errorResult("destination \"\(destinationArg)\" is inside the Voice Memos store; voicememos_export never writes there")
+        }
 
         let row: Recording
         switch recording(args) {
@@ -328,7 +353,7 @@ enum VoiceMemosService {
                 name: "voicememos_export",
                 description: "Copy a Voice Memos recording's .m4a audio to disk, by the recording_id "
                     + "voicememos_list reported. Writes one file at destination, replacing any file "
-                    + "already there.",
+                    + "already there. Refuses a destination inside the Voice Memos store.",
                 inputSchema: schema(
                     properties: [
                         "recording_id": intProp("recording_id from voicememos_list"),

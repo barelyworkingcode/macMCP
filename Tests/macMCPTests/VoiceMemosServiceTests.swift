@@ -5,10 +5,12 @@ import XCTest
 
 /// The three Voice Memos tools against a synthetic `CloudRecordings.db` (WAL
 /// mode, with one row still only in the `-wal` file) and synthetic `.m4a`
-/// files, one carrying a `tsrp` transcript box behind a 64-bit `mdat` header.
+/// files, one carrying a `tsrp` transcript box behind a 64-bit `mdat` header
+/// inside a to-end-of-file (`size == 0`) `moov`.
 final class VoiceMemosServiceTests: XCTestCase {
     private var savedDir = ""
     private var dir: URL!
+    private var store: URL!
     private var writer: OpaquePointer?
     private var transcribed = Data()
 
@@ -17,18 +19,19 @@ final class VoiceMemosServiceTests: XCTestCase {
         savedDir = VoiceMemosService.recordingsDir
         dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("macmcp-voicememos-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        store = dir.appendingPathComponent("Recordings")
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
 
         let json = #"{"attributedString":{"attributeTable":[{"timeRange":[0,0.5]},{"timeRange":[0.5,1]}],"runs":["Hello",0," world.",1]},"locale":{"identifier":"en_US","current":0}}"#
         let audio = Data(repeating: 0xAB, count: 64)
         try (box("ftyp", Data("M4A ".utf8) + Data(count: 4)) + box("mdat", audio)
             + box("moov", box("trak", box("udta", Data()))))
-            .write(to: dir.appendingPathComponent("plain.m4a"))
+            .write(to: store.appendingPathComponent("plain.m4a"))
         transcribed = box("ftyp", Data("M4A ".utf8) + Data(count: 4)) + largeBox("mdat", audio)
-            + box("moov", box("trak", box("udta", box("tsrp", Data(json.utf8)))))
-        try transcribed.write(to: dir.appendingPathComponent("spoken.m4a"))
+            + toEndBox("moov", box("trak", box("udta", box("tsrp", Data(json.utf8)))))
+        try transcribed.write(to: store.appendingPathComponent("spoken.m4a"))
 
-        XCTAssertEqual(sqlite3_open(dir.appendingPathComponent("CloudRecordings.db").path, &writer), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open(store.appendingPathComponent("CloudRecordings.db").path, &writer), SQLITE_OK)
         exec("""
             PRAGMA journal_mode=WAL;
             CREATE TABLE ZFOLDER (Z_PK INTEGER PRIMARY KEY, ZENCRYPTEDNAME TEXT);
@@ -41,11 +44,14 @@ final class VoiceMemosServiceTests: XCTestCase {
             INSERT INTO ZCLOUDRECORDING VALUES (2, \(seconds("2026-12-02")), 182.4, NULL, 'Standup notes', 'spoken.m4a', 1, NULL);
             INSERT INTO ZCLOUDRECORDING VALUES (3, \(seconds("2026-11-25")), 60, NULL, 'Standup retro', 'plain.m4a', 1, NULL);
             INSERT INTO ZCLOUDRECORDING VALUES (4, \(seconds("2026-12-05")), 5, NULL, 'Deleted', 'plain.m4a', NULL, \(seconds("2026-12-06")));
+            INSERT INTO ZCLOUDRECORDING VALUES (6, \(seconds("2026-12-04")), 90, NULL, 'Standup sync', 'plain.m4a', 1, NULL);
+            INSERT INTO ZCLOUDRECORDING VALUES (7, \(seconds("2026-12-03")), 40, NULL, 'Lunch', 'plain.m4a', 1, NULL);
+            INSERT INTO ZCLOUDRECORDING VALUES (8, \(seconds("2026-12-06")), 20, NULL, 'Standup at home', 'plain.m4a', NULL, NULL);
             PRAGMA wal_checkpoint(TRUNCATE);
             PRAGMA wal_autocheckpoint=0;
             INSERT INTO ZCLOUDRECORDING VALUES (5, \(seconds("2026-12-10")), 30, NULL, 'Idea', 'plain.m4a', NULL, NULL);
             """)
-        VoiceMemosService.recordingsDir = dir.path
+        VoiceMemosService.recordingsDir = store.path
     }
 
     override func tearDownWithError() throws {
@@ -58,17 +64,22 @@ final class VoiceMemosServiceTests: XCTestCase {
     func testListNewestFirstFiltersAndSeesWALRows() throws {
         let all = try call("voicememos_list", [:])["recordings"] as? [[String: Any]]
         // 5 is only in the -wal file; 4 is in Recently Deleted.
-        XCTAssertEqual(all?.compactMap { $0["recording_id"] as? Int }, [5, 2, 3, 1])
-        XCTAssertEqual(all?[1]["title"] as? String, "Standup notes")
-        XCTAssertEqual(all?[1]["folder"] as? String, "Work")
-        XCTAssertEqual(all?[1]["duration_seconds"] as? Double, 182.4)
-        XCTAssertEqual(all?[1]["date"] as? String, "2026-12-02T00:00:00Z")
+        XCTAssertEqual(all?.compactMap { $0["recording_id"] as? Int }, [5, 8, 6, 7, 2, 3, 1])
+        XCTAssertEqual(all?[4]["title"] as? String, "Standup notes")
+        XCTAssertEqual(all?[4]["folder"] as? String, "Work")
+        XCTAssertEqual(all?[4]["duration_seconds"] as? Double, 182.4)
+        XCTAssertEqual(all?[4]["date"] as? String, "2026-12-02T00:00:00Z")
 
-        let filtered = try call("voicememos_list", [
-            "query": .string("standup"), "folder": .string("work"),
-            "since": .string("2026-12-01"), "limit": .int(1)
-        ])["recordings"] as? [[String: Any]]
-        XCTAssertEqual(filtered?.compactMap { $0["recording_id"] as? Int }, [2])
+        // Each filter alone excludes a row the others admit: query drops 7,
+        // folder drops 8, since drops 3; limit then cuts the two matches to one.
+        var filters: JSONObject = [
+            "query": .string("standup"), "folder": .string("work"), "since": .string("2026-12-01")
+        ]
+        let filtered = try call("voicememos_list", filters)["recordings"] as? [[String: Any]]
+        XCTAssertEqual(filtered?.compactMap { $0["recording_id"] as? Int }, [6, 2])
+        filters["limit"] = .int(1)
+        let limited = try call("voicememos_list", filters)["recordings"] as? [[String: Any]]
+        XCTAssertEqual(limited?.compactMap { $0["recording_id"] as? Int }, [6])
     }
 
     func testTranscriptEmbeddedAndAbsent() throws {
@@ -136,6 +147,11 @@ final class VoiceMemosServiceTests: XCTestCase {
     /// A box with a 64-bit size (`size == 1`), as a long recording's `mdat` has.
     private func largeBox(_ type: String, _ payload: Data) -> Data {
         bigEndian(UInt32(1)) + Data(type.utf8) + bigEndian(UInt64(16 + payload.count)) + payload
+    }
+
+    /// A box with size 0, which runs to the end of the file.
+    private func toEndBox(_ type: String, _ payload: Data) -> Data {
+        bigEndian(UInt32(0)) + Data(type.utf8) + payload
     }
 
     private func bigEndian<T: FixedWidthInteger>(_ value: T) -> Data {
