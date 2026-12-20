@@ -3288,15 +3288,21 @@ enum MailService {
     /// `nil` cutoff with a nil error means no window was asked for.
     static func windowCutoff(_ args: JSONObject?, now: Date = Date()) -> (cutoff: Date?, error: String?) {
         let since = args?["since"]?.stringValue
-        let hours = MessagesService.boundedLimit(args, key: "hours_ago", default: 0)
-        if since != nil && hours > 0 { return (nil, "pass either since or hours_ago, not both") }
+        var hours: Double?
+        if let raw = args?["hours_ago"] {
+            guard let value = raw.coercedStringValue.flatMap({ Double($0) }), value.isFinite, value > 0 else {
+                return (nil, "hours_ago must be a positive number")
+            }
+            hours = min(value, 876_000)
+        }
+        if since != nil && hours != nil { return (nil, "pass either since or hours_ago, not both") }
         if let since {
             guard let date = CalendarService.parseDate(since) else {
                 return (nil, "invalid since \"\(since)\": expected ISO 8601 such as 2026-06-12 or 2026-06-12T09:00:00-07:00")
             }
             return (date, nil)
         }
-        return (hours > 0 ? now.addingTimeInterval(-Double(hours) * 3600) : nil, nil)
+        return (hours.map { now.addingTimeInterval(-$0 * 3600) }, nil)
     }
 
     /// Keeps the rows received at or after `cutoff`. Scan rows carry their
@@ -7391,7 +7397,7 @@ var savedDraft = (function() {
                     properties: [
                         "account": stringProp("Account name, or \"On My Mac\" for Mail's local mailboxes (every account and the local boxes if omitted)"),
                         "mailbox": stringProp("Mailbox path to read (default: INBOX); 'all' scans every mailbox except the account's own junk/trash/drafts/outbox. See mail_get_emails and mail_list_mailboxes"),
-                        "hours_ago": intProp("Only messages received in the last this many whole hours. Not combinable with since"),
+                        "hours_ago": numberProp("Only messages received in the last this many hours (a positive number, fractions allowed). Not combinable with since"),
                         "since": stringProp("Only messages received at or after this ISO 8601 date or datetime (2026-06-12 or 2026-06-12T09:00:00-07:00). Not combinable with hours_ago"),
                         "limit": intProp("Maximum number of emails to return (default: 25, max: 200)"),
                         "timeout_seconds": timeoutProp(Budget.getEmails)

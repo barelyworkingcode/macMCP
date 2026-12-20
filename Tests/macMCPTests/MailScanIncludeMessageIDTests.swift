@@ -84,5 +84,6 @@ final class MailScanIncludeMessageIDTests: XCTestCase {
         XCTAssertEqual(since.cutoff, Date(timeIntervalSince1970: 1))
         XCTAssertEqual(MailService.rows(rows, since: Date(timeIntervalSince1970: 1.5)).map { $0["id"] as? String }, ["1"])
         XCTAssertNil(MailService.windowCutoff(nil).cutoff)
+        XCTAssertEqual(MailService.windowCutoff(["hours_ago": .double(0.5)], now: now).cutoff, Date(timeIntervalSince1970: 3600 * 9.5))
     }
 }
