@@ -25,7 +25,7 @@ Entry point initialises `NSApplication` (`.prohibited` -- no dock icon) for macO
 | Location | 3 | CoreLocation (RunLoop-pumped, 15s timeout) |
 | Maps | 3 | `CLGeocoder` + `NSWorkspace` URL schemes |
 | Capture | 2 | `/usr/sbin/screencapture`, `/usr/bin/afrecord` |
-| Mail | 14 | JXA via `/usr/bin/osascript -l JavaScript` |
+| Mail | 15 | JXA via `/usr/bin/osascript -l JavaScript` |
 | Notes | 5 | JXA via `/usr/bin/osascript -l JavaScript`, read-only |
 | Messages | 5 | SQLite3 on `~/Library/Messages/chat.db` (read), AppleScript (send) |
 | Voice Memos | 3 | SQLite3 on `CloudRecordings.db` (read-only, through the WAL), `tsrp` transcript box in each `.m4a` |

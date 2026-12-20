@@ -58,6 +58,7 @@ Standalone Swift MCP server exposing macOS-native tools via stdio. 59 tools acro
 | `mail_list_accounts` | List configured mail accounts |
 | `mail_list_mailboxes` | List mailboxes for an account |
 | `mail_get_emails` | Get emails from a mailbox |
+| `mail_list_messages` | List recent emails newest first, optionally within hours_ago / since |
 | `mail_get_email` | Get a single email with full body |
 | `mail_search` | Search by subject or sender |
 | `mail_send` | Send an email |

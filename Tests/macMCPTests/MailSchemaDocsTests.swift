@@ -83,6 +83,7 @@ final class MailSchemaDocsTests: XCTestCase {
             "mail_list_accounts": MailService.Budget.listAccounts,
             "mail_list_mailboxes": MailService.Budget.listMailboxes,
             "mail_get_emails": MailService.Budget.getEmails,
+            "mail_list_messages": MailService.Budget.getEmails,
             "mail_get_email": MailService.Budget.getEmail,
             "mail_search": MailService.Budget.search,
             "mail_send": MailService.Budget.send,

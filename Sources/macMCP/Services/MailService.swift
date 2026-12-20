@@ -3283,6 +3283,67 @@ enum MailService {
         payload["rows_dropped"] = outcome.dropped
     }
 
+    /// The start of `mail_list_messages`' window: `since` (ISO 8601, read by
+    /// `CalendarService.parseDate`) or `hours_ago` before `now`, never both.
+    /// `nil` cutoff with a nil error means no window was asked for.
+    static func windowCutoff(_ args: JSONObject?, now: Date = Date()) -> (cutoff: Date?, error: String?) {
+        let since = args?["since"]?.stringValue
+        let hours = MessagesService.boundedLimit(args, key: "hours_ago", default: 0)
+        if since != nil && hours > 0 { return (nil, "pass either since or hours_ago, not both") }
+        if let since {
+            guard let date = CalendarService.parseDate(since) else {
+                return (nil, "invalid since \"\(since)\": expected ISO 8601 such as 2026-06-12 or 2026-06-12T09:00:00-07:00")
+            }
+            return (date, nil)
+        }
+        return (hours > 0 ? now.addingTimeInterval(-Double(hours) * 3600) : nil, nil)
+    }
+
+    /// Keeps the rows received at or after `cutoff`. Scan rows carry their
+    /// receive time as epoch milliseconds in `t`.
+    static func rows(_ rows: [[String: Any]], since cutoff: Date?) -> [[String: Any]] {
+        guard let cutoff else { return rows }
+        return rows.filter { ($0["t"] as? Double ?? 0) >= cutoff.timeIntervalSince1970 * 1000 }
+    }
+
+    private static let listMessagesCap = 200
+
+    private static func listMessages(_ ctx: MCPCallContext) -> MCPCallResult {
+        let args = ctx.arguments
+        let limit = min(Int(MessagesService.boundedLimit(args, key: "limit", default: 25)), listMessagesCap)
+        let (cutoff, windowError) = windowCutoff(args)
+        if let windowError { return errorResult(windowError) }
+        let call = MailCall.forArguments(args, default: Budget.getEmails, meta: ctx.meta)
+        let mailbox = scopedMailboxArgument(args?["mailbox"]?.stringValue, default: "INBOX", call: call)
+        if let refusal = scopeRefusal(for: ctx, call: call) { return refusal }
+
+        let (targets, targetError) = resolveTargets(account: args?["account"]?.stringValue, call: call)
+        if let targetError { return targetError }
+
+        let outcome = scanAllAccounts(
+            targets: targets, mailbox: mailbox, query: nil, searchRecipients: false,
+            limit: limit, timeout: defaultTimeout, call: call
+        )
+        if let failure = scanFailure(outcome, targets: targets, mailbox: mailbox, scope: call.scope) { return failure }
+
+        let inWindow = rows(outcome.rows, since: cutoff)
+        var payload: [String: Any] = [
+            "messages": presentRows(inWindow, limit: limit),
+            "total_messages": outcome.total,
+            "truncated": cutoff == nil ? outcome.total > limit : inWindow.count >= limit,
+            "messages_scanned": outcome.messagesScanned,
+            "scanned_mailboxes": outcome.scanned,
+            "skipped_mailboxes": outcome.skipped,
+            "scan_complete": outcome.scanComplete
+        ]
+        if let cutoff { payload["window_start"] = ISO8601DateFormatter().string(from: cutoff) }
+        if !outcome.failed.isEmpty { payload["failed_accounts"] = outcome.failed }
+        if !outcome.excluded.isEmpty { payload["excluded_mailboxes"] = outcome.excluded }
+        addChangedMailboxes(&payload, outcome)
+        if let note = outcome.coverageNote { payload["note"] = note }
+        return jsonResult(payload)
+    }
+
     private static func getEmail(_ ctx: MCPCallContext) -> MCPCallResult {
         let args = ctx.arguments
         guard let messageId = args?["message_id"]?.coercedStringValue else {
@@ -7320,6 +7381,26 @@ var savedDraft = (function() {
             ),
             category: cat,
             handler: getEmails
+        )
+
+        registry.register(
+            MCPTool(
+                name: "mail_list_messages",
+                description: "List recent emails newest first without a search query, optionally limited to a time window (hours_ago, or since). Same rows and scan-coverage fields as mail_get_emails (id, subject, sender, date_received, read, mailbox, account; scan_complete, skipped_mailboxes, note), plus window_start when a window is set. total_messages is the mailbox total, not the number inside the window; truncated says whether more in-window messages than limit were read. limit defaults to 25 and is capped at 200",
+                inputSchema: schema(
+                    properties: [
+                        "account": stringProp("Account name, or \"On My Mac\" for Mail's local mailboxes (every account and the local boxes if omitted)"),
+                        "mailbox": stringProp("Mailbox path to read (default: INBOX); 'all' scans every mailbox except the account's own junk/trash/drafts/outbox. See mail_get_emails and mail_list_mailboxes"),
+                        "hours_ago": intProp("Only messages received in the last this many whole hours. Not combinable with since"),
+                        "since": stringProp("Only messages received at or after this ISO 8601 date or datetime (2026-06-12 or 2026-06-12T09:00:00-07:00). Not combinable with hours_ago"),
+                        "limit": intProp("Maximum number of emails to return (default: 25, max: 200)"),
+                        "timeout_seconds": timeoutProp(Budget.getEmails)
+                    ]
+                ),
+                annotations: MCPAnnotations(readOnlyHint: true, openWorldHint: false)
+            ),
+            category: cat,
+            handler: listMessages
         )
 
         registry.register(
