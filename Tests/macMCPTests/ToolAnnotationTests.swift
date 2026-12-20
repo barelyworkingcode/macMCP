@@ -61,6 +61,7 @@ final class ToolAnnotationTests: XCTestCase {
         "mail_list_accounts": (true, false),
         "mail_list_mailboxes": (true, false),
         "mail_get_emails": (true, false),
+        "mail_list_messages": (true, false),
         "mail_get_email": (true, false),
         "mail_search": (true, false),
         "mail_send": (false, true),
@@ -155,7 +156,7 @@ final class ToolAnnotationTests: XCTestCase {
 
     func testTheToolSurfaceIsExactlyTheTable() {
         let registered = Set(Self.fullRegistry().allTools().map(\.name))
-        XCTAssertEqual(registered.count, 59, "the tool count changed")
+        XCTAssertEqual(registered.count, 60, "the tool count changed")
         XCTAssertEqual(
             registered.subtracting(Self.expected.keys).sorted(), [],
             "registered but unclassified: decide what these reach before shipping them"
@@ -265,7 +266,7 @@ final class ToolAnnotationWireTests: StdioServerTestCase {
 
     func testEveryToolOnTheWireCarriesBothHintsAsBooleans() throws {
         let tools = try listedTools()
-        XCTAssertEqual(tools.count, 59)
+        XCTAssertEqual(tools.count, 60)
         for tool in tools {
             let name = try XCTUnwrap(tool["name"] as? String)
             let annotations = try XCTUnwrap(

@@ -72,4 +72,18 @@ final class MailScanIncludeMessageIDTests: XCTestCase {
         XCTAssertEqual(rows.count, 1)
         XCTAssertTrue(rows[0]["rfc_message_id"] == nil || rows[0]["rfc_message_id"] is NSNull)
     }
+
+    func testListMessagesWindowKeepsOnlyRowsInsideIt() throws {
+        // Scan rows carry `t` in epoch milliseconds: 2000 and 1000 here.
+        let rows = try XCTUnwrap(try scan(includeMessageID: false)["rows"] as? [[String: Any]])
+        let now = Date(timeIntervalSince1970: 3600 * 10)
+        let hours = MailService.windowCutoff(["hours_ago": .int(10)], now: now)
+        XCTAssertEqual(hours.cutoff, Date(timeIntervalSince1970: 0))
+        XCTAssertEqual(MailService.rows(rows, since: hours.cutoff).count, 2)
+        let since = MailService.windowCutoff(["since": .string("1970-01-01T00:00:01Z")])
+        XCTAssertEqual(since.cutoff, Date(timeIntervalSince1970: 1))
+        XCTAssertEqual(MailService.rows(rows, since: Date(timeIntervalSince1970: 1.5)).map { $0["id"] as? String }, ["1"])
+        XCTAssertNil(MailService.windowCutoff(nil).cutoff)
+        XCTAssertEqual(MailService.windowCutoff(["hours_ago": .double(0.5)], now: now).cutoff, Date(timeIntervalSince1970: 3600 * 9.5))
+    }
 }

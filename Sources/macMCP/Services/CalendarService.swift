@@ -57,7 +57,7 @@ enum CalendarService {
 
     /// Accepts ISO 8601 with offset, zone-less local datetime, or a bare date.
     /// Bare dates resolve to local midnight; endOfDay resolves them to 23:59:59.
-    private static func parseDate(_ string: String, endOfDay: Bool = false) -> Date? {
+    static func parseDate(_ string: String, endOfDay: Bool = false) -> Date? {
         if let d = iso8601Formatter.date(from: string) { return d }
         if let d = plainISO8601Formatter.date(from: string) { return d }
         if string.count == 19, let d = localDateTimeFormatter.date(from: string) { return d }
