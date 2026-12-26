@@ -142,7 +142,9 @@ final class MailSourceTerminationTests: XCTestCase {
             ("text after the closing token", message(close: "--B--extra\n")),
             ("empty slot between delimiters", message(partBody: "aGVsbG8=\n--B\n--B\n\nhello\n")),
             ("nested multipart never closed", message(
-                partBody: "aGVsbG8=\n--B\nContent-Type: multipart/mixed; boundary=C\n\n--C\n\nhel\n"))
+                partBody: "aGVsbG8=\n--B\nContent-Type: multipart/mixed; boundary=C\n\n--C\n\nhel\n")),
+            ("nested close with a space in it", message(
+                partBody: "aGVsbG8=\n--B\nContent-Type: multipart/mixed; boundary=C\n\n--C\n\nhel\n--C- -\n"))
         ] {
             let fragment = MailService.sourceFidelity(source, expectedSize: intact.count * 2)
             XCTAssertEqual(fragment.completeBasis, "short", what)

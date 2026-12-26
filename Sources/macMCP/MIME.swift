@@ -676,7 +676,7 @@ enum MIME {
     ) -> (pieces: [[UInt8]], sawDelimiter: Bool, closedWithoutGaps: Bool) {
         guard limit > 0 else { return ([], false, false) }
         let marker = [UInt8]("--\(boundary)".utf8)
-        var delimiters: [(start: Int, afterLine: Int, isClose: Bool)] = []
+        var delimiters: [(start: Int, afterLine: Int, isClose: Bool, exactClose: Bool)] = []
         var search = 0
         while search < bytes.count && delimiters.count <= limit {
             guard let hit = index(of: marker, in: bytes, from: search) else { break }
@@ -688,7 +688,9 @@ enum MIME {
                 // Anything other than "" or "--" after the marker means this
                 // was a longer boundary that merely starts the same way.
                 if trimmed.isEmpty || trimmed == [0x2D, 0x2D] {
-                    delimiters.append((hit, min(lineEnd + 1, bytes.count), trimmed.count == 2))
+                    // Extraction tolerates space around and between the closing
+                    // hyphens; proof that the multipart closed does not.
+                    delimiters.append((hit, min(lineEnd + 1, bytes.count), trimmed.count == 2, tail.starts(with: [0x2D, 0x2D])))
                 }
             }
             search = hit + marker.count
@@ -697,7 +699,7 @@ enum MIME {
         var out: [[UInt8]] = []
         var closed = false, gaps = false
         for (i, delimiter) in delimiters.enumerated() {
-            if delimiter.isClose { closed = true; break }
+            if delimiter.isClose { closed = delimiter.exactClose; break }
             let start = delimiter.afterLine
             var end = i + 1 < delimiters.count ? delimiters[i + 1].start : bytes.count
             // The CRLF before the next delimiter belongs to the delimiter.
