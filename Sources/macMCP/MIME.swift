@@ -57,6 +57,10 @@ enum MIME {
         /// on a part whose body it has taken out of the message file. Mail drops
         /// the header when it puts the body back.
         var bodyRemovedByMail = false
+        /// Set on a `multipart/*` part whose own closing delimiter line was read
+        /// with no empty slot before it. Empty slots yield no part, so `parts`
+        /// alone cannot show that one is missing.
+        var closedWithoutGaps = false
 
         var isMultipart: Bool { contentType.hasPrefix("multipart/") }
 
@@ -269,6 +273,7 @@ enum MIME {
             let budget = maxParts - report.parts
             let split = splitMultipart(nodes[index].part.body, boundary: boundary, limit: budget + 1)
             let pieces = split.pieces
+            nodes[index].part.closedWithoutGaps = split.closedWithoutGaps
             var readAll = true
             for (offset, piece) in pieces.enumerated() {
                 let childPath = path.isEmpty ? "\(offset + 1)" : "\(path).\(offset + 1)"
@@ -444,8 +449,8 @@ enum MIME {
         return false
     }
 
-    /// Whether a message was read to the bottom and every part in it has its
-    /// content.
+    /// Whether a message was read to the bottom, every multipart in it reaches
+    /// its own closing line, and every part has its content.
     ///
     /// The close-delimiter does not say this: Mail leaves the delimiters in
     /// place around a part whose body it has removed or does not have. A blank
@@ -458,7 +463,7 @@ enum MIME {
         while let part = stack.popLast() {
             if part.bodyRemovedByMail { return false }
             if part.isMultipart {
-                if part.parts.isEmpty { return false }
+                if part.parts.isEmpty || !part.closedWithoutGaps { return false }
                 stack.append(contentsOf: part.parts)
             } else if part.body.allSatisfy({ $0 == 0x20 || (0x09...0x0D).contains($0) }) {
                 return false
@@ -668,8 +673,8 @@ enum MIME {
         _ bytes: [UInt8],
         boundary: String,
         limit: Int
-    ) -> (pieces: [[UInt8]], sawDelimiter: Bool) {
-        guard limit > 0 else { return ([], false) }
+    ) -> (pieces: [[UInt8]], sawDelimiter: Bool, closedWithoutGaps: Bool) {
+        guard limit > 0 else { return ([], false, false) }
         let marker = [UInt8]("--\(boundary)".utf8)
         var delimiters: [(start: Int, afterLine: Int, isClose: Bool)] = []
         var search = 0
@@ -690,16 +695,17 @@ enum MIME {
         }
 
         var out: [[UInt8]] = []
+        var closed = false, gaps = false
         for (i, delimiter) in delimiters.enumerated() {
-            if delimiter.isClose { break }
+            if delimiter.isClose { closed = true; break }
             let start = delimiter.afterLine
             var end = i + 1 < delimiters.count ? delimiters[i + 1].start : bytes.count
             // The CRLF before the next delimiter belongs to the delimiter.
             if end > start && bytes[end - 1] == 0x0A { end -= 1 }
             if end > start && bytes[end - 1] == 0x0D { end -= 1 }
-            if end > start { out.append(Array(bytes[start..<end])) }
+            if end > start { out.append(Array(bytes[start..<end])) } else { gaps = true }
         }
-        return (out, !delimiters.isEmpty)
+        return (out, !delimiters.isEmpty, closed && !gaps)
     }
 
     // MARK: - Decoding
