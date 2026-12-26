@@ -53,6 +53,14 @@ enum MIME {
         /// is nothing in it. `MIME.Report` carries the same fact for the message
         /// as a whole, which is what reaches a caller.
         var unparsed = false
+        /// Set when the part carries `X-Apple-Content-Length`, which Mail puts
+        /// on a part whose body it has taken out of the message file. Mail drops
+        /// the header when it puts the body back.
+        var bodyRemovedByMail = false
+        /// Set on a `multipart/*` part whose own closing delimiter line was read
+        /// with no empty slot before it. Empty slots yield no part, so `parts`
+        /// alone cannot show that one is missing.
+        var closedWithoutGaps = false
 
         var isMultipart: Bool { contentType.hasPrefix("multipart/") }
 
@@ -265,6 +273,7 @@ enum MIME {
             let budget = maxParts - report.parts
             let split = splitMultipart(nodes[index].part.body, boundary: boundary, limit: budget + 1)
             let pieces = split.pieces
+            nodes[index].part.closedWithoutGaps = split.closedWithoutGaps
             var readAll = true
             for (offset, piece) in pieces.enumerated() {
                 let childPath = path.isEmpty ? "\(offset + 1)" : "\(path).\(offset + 1)"
@@ -345,6 +354,7 @@ enum MIME {
         }
         part.contentID = headers["content-id"]?
             .trimmingCharacters(in: CharacterSet(charactersIn: "<> \t"))
+        part.bodyRemovedByMail = headers["x-apple-content-length"] != nil
         return part
     }
 
@@ -437,6 +447,29 @@ enum MIME {
             start -= 1
         }
         return false
+    }
+
+    /// Whether a message was read to the bottom, every multipart in it reaches
+    /// its own closing line, and every part has its content.
+    ///
+    /// The close-delimiter does not say this: Mail leaves the delimiters in
+    /// place around a part whose body it has removed or does not have. A blank
+    /// body counts as missing, so a message with a genuinely empty part is not
+    /// vouched for.
+    static func everyPartHasContent(_ data: Data) -> Bool {
+        let parsed = parseReporting(data)
+        guard parsed.report.complete else { return false }
+        var stack = [parsed.part]
+        while let part = stack.popLast() {
+            if part.bodyRemovedByMail { return false }
+            if part.isMultipart {
+                if part.parts.isEmpty || !part.closedWithoutGaps { return false }
+                stack.append(contentsOf: part.parts)
+            } else if part.body.allSatisfy({ $0 == 0x20 || (0x09...0x0D).contains($0) }) {
+                return false
+            }
+        }
+        return true
     }
 
     /// How far back from the end `multipartIsTerminated` looks for the
@@ -640,10 +673,10 @@ enum MIME {
         _ bytes: [UInt8],
         boundary: String,
         limit: Int
-    ) -> (pieces: [[UInt8]], sawDelimiter: Bool) {
-        guard limit > 0 else { return ([], false) }
+    ) -> (pieces: [[UInt8]], sawDelimiter: Bool, closedWithoutGaps: Bool) {
+        guard limit > 0 else { return ([], false, false) }
         let marker = [UInt8]("--\(boundary)".utf8)
-        var delimiters: [(start: Int, afterLine: Int, isClose: Bool)] = []
+        var delimiters: [(start: Int, afterLine: Int, isClose: Bool, exactClose: Bool)] = []
         var search = 0
         while search < bytes.count && delimiters.count <= limit {
             guard let hit = index(of: marker, in: bytes, from: search) else { break }
@@ -655,23 +688,26 @@ enum MIME {
                 // Anything other than "" or "--" after the marker means this
                 // was a longer boundary that merely starts the same way.
                 if trimmed.isEmpty || trimmed == [0x2D, 0x2D] {
-                    delimiters.append((hit, min(lineEnd + 1, bytes.count), trimmed.count == 2))
+                    // Extraction tolerates space around and between the closing
+                    // hyphens; proof that the multipart closed does not.
+                    delimiters.append((hit, min(lineEnd + 1, bytes.count), trimmed.count == 2, tail.starts(with: [0x2D, 0x2D])))
                 }
             }
             search = hit + marker.count
         }
 
         var out: [[UInt8]] = []
+        var closed = false, gaps = false
         for (i, delimiter) in delimiters.enumerated() {
-            if delimiter.isClose { break }
+            if delimiter.isClose { closed = delimiter.exactClose; break }
             let start = delimiter.afterLine
             var end = i + 1 < delimiters.count ? delimiters[i + 1].start : bytes.count
             // The CRLF before the next delimiter belongs to the delimiter.
             if end > start && bytes[end - 1] == 0x0A { end -= 1 }
             if end > start && bytes[end - 1] == 0x0D { end -= 1 }
-            if end > start { out.append(Array(bytes[start..<end])) }
+            if end > start { out.append(Array(bytes[start..<end])) } else { gaps = true }
         }
-        return (out, !delimiters.isEmpty)
+        return (out, !delimiters.isEmpty, closed && !gaps)
     }
 
     // MARK: - Decoding

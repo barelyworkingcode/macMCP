@@ -122,6 +122,34 @@ final class MailSourceTerminationTests: XCTestCase {
         let whole = multipart(parts: 4, terminated: true)
         let fidelity = MailService.sourceFidelity(whole.prefix(200), expectedSize: whole.count * 2)
         XCTAssertEqual(fidelity.completeBasis, "short")
+
+        // A server can overstate the size, so a message whose structure is
+        // whole is not a fragment. One missing any of its content still is.
+        func message(partHeader: String = "", partBody: String = "aGVsbG8=\n", close: String = "--B--\n") -> Data {
+            Data(("Content-Type: multipart/mixed; boundary=\"B\"\n\n"
+                + "--B\nContent-Type: text/plain\n\nhello\n"
+                + "--B\nContent-Type: application/octet-stream; name=\"a.bin\"\n"
+                + "Content-Transfer-Encoding: base64\n\(partHeader)\n\(partBody)\n\(close)").utf8)
+        }
+        let intact = message()
+        let overstated = MailService.sourceFidelity(intact, expectedSize: intact.count * 2)
+        XCTAssertEqual(overstated.completeBasis, "terminated")
+        XCTAssertTrue(overstated.complete)
+        for (what, source) in [
+            ("blank part", message(partBody: "\n")),
+            ("body removed by Mail", message(partHeader: "X-Apple-Content-Length: 9\n")),
+            ("cut before the close", message(close: "")),
+            ("text after the closing token", message(close: "--B--extra\n")),
+            ("empty slot between delimiters", message(partBody: "aGVsbG8=\n--B\n--B\n\nhello\n")),
+            ("nested multipart never closed", message(
+                partBody: "aGVsbG8=\n--B\nContent-Type: multipart/mixed; boundary=C\n\n--C\n\nhel\n")),
+            ("nested close with a space in it", message(
+                partBody: "aGVsbG8=\n--B\nContent-Type: multipart/mixed; boundary=C\n\n--C\n\nhel\n--C- -\n"))
+        ] {
+            let fragment = MailService.sourceFidelity(source, expectedSize: intact.count * 2)
+            XCTAssertEqual(fragment.completeBasis, "short", what)
+            XCTAssertFalse(fragment.complete, what)
+        }
     }
 
     func testAnEmptySourceIsStillNone() throws {
