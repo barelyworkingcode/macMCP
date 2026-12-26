@@ -5740,6 +5740,10 @@ var savedDraft = (function() {
         /// out of it. A truncated multipart has no close-delimiter whatever its
         /// byte count says.
         let multipartTerminated: Bool?
+        /// Whether bytes that fall short of `expectedSize` are nevertheless a
+        /// closed multipart with content in every part. Always false when the
+        /// bytes reach the size, because then nothing asks.
+        let wholeByStructure: Bool
 
         /// False when Mail was still downloading and handed over a fragment --
         /// 838 bytes of a 300 KB message in one measurement, with nothing in the
@@ -5793,7 +5797,13 @@ var savedDraft = (function() {
         /// * `"unterminated"` -- they reach it only on the wire reading and the
         ///   message is a multipart that does **not** end where it says it
         ///   ends. Not complete.
-        /// * `"short"` -- they do not reach it either way. A fragment.
+        /// * `"terminated"` -- they do not reach it either way, but the message
+        ///   is a multipart that ends with its close-delimiter, was read to the
+        ///   bottom, and has content in every part. Some servers report a size
+        ///   far above the message they deliver (measured: 112,083 for a whole
+        ///   message of 52,377 bytes), so there the structure decides.
+        /// * `"short"` -- they do not reach it either way and the structure does
+        ///   not vouch for them. A fragment.
         /// * `"unchecked"` -- Mail would not report a size.
         /// * `"none"` -- no bytes at all, which is never a message.
         ///
@@ -5815,7 +5825,7 @@ var savedDraft = (function() {
             if byteCount == 0 { return "none" }
             guard let expectedSize else { return "unchecked" }
             if byteCount >= expectedSize { return "bytes" }
-            guard wireSize >= expectedSize else { return "short" }
+            guard wireSize >= expectedSize else { return wholeByStructure ? "terminated" : "short" }
             switch multipartTerminated {
             case true: return "wire+terminated"
             case false: return "unterminated"
@@ -5843,6 +5853,8 @@ var savedDraft = (function() {
                 sentences.append("These \(byteCount) bytes reach the \(expectedSize) Mail reports only once each LF is counted as the CRLF it stood for on the wire, which leaves \(expectedSize - byteCount) byte(s) of slack — and the message is a multipart that does not end with the \"--boundary--\" line that closes it, so it stops short of where it says it ends. That is a fragment, and an attachment cut out of one is silently truncated on disk. Try again in a moment. The one other thing this can be is a sender that left the closing line out of a message that is all here; mail_get_source will still return what there is.")
             } else if !complete, let expectedSize {
                 sentences.append("Mail had only \(wireSize) of this message's \(expectedSize) bytes when the source was read and did not finish downloading the rest within the wait, so what is here is a fragment rather than the message. Try again in a moment.")
+            } else if completeBasis == "terminated", let expectedSize {
+                sentences.append("These \(byteCount) bytes do not reach the \(expectedSize) Mail reports, but the message is a multipart that ends with the \"--boundary--\" line closing it and every part in it has content, so it is read as whole and the reported size as too large. Some mail servers overstate it.")
             } else if completeBasis == "wire+terminated", let expectedSize {
                 sentences.append("These \(byteCount) bytes reach the \(expectedSize) Mail reports once each LF is counted as the CRLF it stood for on the wire, which on its own leaves \(slackBytes) byte(s) of slack — but the message is a multipart and ends with the \"--boundary--\" line that closes it, so it is all here whichever unit Mail meant.")
             } else if !sizeKnown {
@@ -5864,7 +5876,8 @@ var savedDraft = (function() {
                 "complete": complete,
                 // What `complete` rests on: "bytes" when the bytes reach the
                 // size on their own, "wire" when they reach it only once each
-                // LF is counted as a CRLF, "short", "unchecked", or "none".
+                // LF is counted as a CRLF, "terminated" when they do not reach
+                // it but the structure is whole, "short", "unchecked", or "none".
                 "complete_basis": completeBasis,
                 "line_endings": lineEndings,
                 "ambiguous_nul_bytes": ambiguousNulBytes,
@@ -5901,6 +5914,8 @@ var savedDraft = (function() {
         case (0, _): endings = bareLF > 0 && bareCR == 0 ? "lf" : "mixed"
         default: endings = "mixed"
         }
+        let terminated = MIME.multipartIsTerminated(data)
+        let isShort = expectedSize.map { data.count + bareLF < $0 } ?? false
         return SourceFidelity(
             lineEndings: endings,
             ambiguousNulBytes: standaloneHighBytes(data),
@@ -5920,7 +5935,9 @@ var savedDraft = (function() {
             wireSize: data.count + bareLF,
             // Free: the bytes are already here, and it is the only evidence of
             // completeness that is not a byte count. See `completeBasis`.
-            multipartTerminated: MIME.multipartIsTerminated(data)
+            multipartTerminated: terminated,
+            // A full parse, so only for the bytes whose verdict depends on it.
+            wholeByStructure: isShort && terminated == true && MIME.everyPartHasContent(data)
         )
     }
 
@@ -7492,7 +7509,7 @@ var savedDraft = (function() {
         registry.register(
             MCPTool(
                 name: "mail_save_attachment",
-                description: "Save attachments from a received message to disk. Writes the files directly (Mail's own save is blocked by its sandbox). Selects out of exactly the list mail_get_email reports in attachments — same membership, same order, same names — so index is an index into that list and attachment_name is one of its name values. Saves every attachment in it when none of part_path, attachment_name or index is given. Inline parts (a logo, a pasted image the message displays in its body) are never in that list and are never saved by default; mail_get_email reports them separately under inline_parts, and part_path — the part's position in the message, e.g. \"2\" or \"1.2\" — is the exact handle that reaches one, or any other single part. Each saved entry reports part_path too. The result reports fidelity for the message source the attachments were cut out of: Mail normalises CRLF to LF and turns any NUL into 0x80 before macMCP sees the bytes, so a part carried as 8bit or binary can reach disk altered in those two ways. A part carried as base64 or quoted-printable is unaffected. Refuses rather than writing a truncated file when Mail has not finished downloading the message, including when a multipart message stops before the \"--boundary--\" line that closes it (fidelity.complete_basis \"unterminated\"), which catches a fragment that the byte count alone cannot — Mail's size is quoted in units it does not name, and the slack in reading it as wire bytes is worth ~1.3% of a large message. Note that fidelity.message_size is null when Mail would not report the size, and completeness could then not be checked. The result also reports structure: parsed_complete is false when the message nests multipart parts deeper than macMCP descends (max_depth) or declares more parts than it reads (max_parts), in which case an attachment inside those parts is not in saved and not counted in attachments_in_message",
+                description: "Save attachments from a received message to disk. Writes the files directly (Mail's own save is blocked by its sandbox). Selects out of exactly the list mail_get_email reports in attachments — same membership, same order, same names — so index is an index into that list and attachment_name is one of its name values. Saves every attachment in it when none of part_path, attachment_name or index is given. Inline parts (a logo, a pasted image the message displays in its body) are never in that list and are never saved by default; mail_get_email reports them separately under inline_parts, and part_path — the part's position in the message, e.g. \"2\" or \"1.2\" — is the exact handle that reaches one, or any other single part. Each saved entry reports part_path too. The result reports fidelity for the message source the attachments were cut out of: Mail normalises CRLF to LF and turns any NUL into 0x80 before macMCP sees the bytes, so a part carried as 8bit or binary can reach disk altered in those two ways. A part carried as base64 or quoted-printable is unaffected. Refuses rather than writing a truncated file when Mail has not finished downloading the message, including when a multipart message stops before the \"--boundary--\" line that closes it (fidelity.complete_basis \"unterminated\"), which catches a fragment that the byte count alone cannot — Mail's size is quoted in units it does not name, and the slack in reading it as wire bytes is worth ~1.3% of a large message. A message under the size Mail reports is still saved from when it is a multipart that ends with that line and has content in every part (complete_basis \"terminated\"), because some servers overstate the size. Note that fidelity.message_size is null when Mail would not report the size, and completeness could then not be checked. The result also reports structure: parsed_complete is false when the message nests multipart parts deeper than macMCP descends (max_depth) or declares more parts than it reads (max_parts), in which case an attachment inside those parts is not in saved and not counted in attachments_in_message",
                 inputSchema: schema(
                     properties: [
                         "message_id": stringOrIntProp("Numeric message ID from mail_get_emails or mail_search, or an RFC Message-ID"),
@@ -7516,7 +7533,7 @@ var savedDraft = (function() {
         registry.register(
             MCPTool(
                 name: "mail_get_source",
-                description: "Get a message's raw RFC 822 source. Returns the first max_bytes by default, or writes the whole thing to save_to. An inline result reports source_encoding (utf-8, or iso-8859-1 for a source that is not valid UTF-8) and bytes_returned, which counts the bytes actually returned in that encoding — a truncation is moved back to a character boundary rather than cutting one in half. NOT byte-identical to the message on the server, so every result reports fidelity, measured over the WHOLE source (bytes_measured) rather than over the slice returned: line_endings is lf for every real message because Mail hands a source over with LF where the wire form has CRLF; ambiguous_nul_bytes counts bytes that are 0x80 where a NUL could have been lost, since Mail turns a NUL into 0x80 before macMCP sees it (a 0x80 inside a valid UTF-8 character is not counted, and base64 or quoted-printable parts are unaffected); complete says whether Mail had finished downloading the message — the fetch waits for it and reports a fragment as one rather than passing it off as the message — and complete_basis says what that rests on: \"bytes\" when the bytes reach message_size on their own, \"wire\" when they only reach it once each LF is counted as the CRLF it stood for (right for a server-side message, but a local draft is sized in LF units, so the note then says how many bytes would still be missing under that reading), \"wire+terminated\" when that reading is confirmed by the message being a multipart that ends with the \"--boundary--\" line closing it — which no fragment carries, whatever its bytes add up to — \"unterminated\" for a multipart on the wire reading that does NOT end where it says it ends, which is NOT complete, \"short\" for a fragment, \"unchecked\" when Mail would not report a size, \"none\" for no bytes at all. message_size is Mail's own size, or null when Mail would not report it, in which case complete means \"nothing contradicts it\" rather than a verified match. Errors rather than returning an empty string when Mail has none of the message yet. Use mail_save_attachment instead when the goal is just to extract attachments",
+                description: "Get a message's raw RFC 822 source. Returns the first max_bytes by default, or writes the whole thing to save_to. An inline result reports source_encoding (utf-8, or iso-8859-1 for a source that is not valid UTF-8) and bytes_returned, which counts the bytes actually returned in that encoding — a truncation is moved back to a character boundary rather than cutting one in half. NOT byte-identical to the message on the server, so every result reports fidelity, measured over the WHOLE source (bytes_measured) rather than over the slice returned: line_endings is lf for every real message because Mail hands a source over with LF where the wire form has CRLF; ambiguous_nul_bytes counts bytes that are 0x80 where a NUL could have been lost, since Mail turns a NUL into 0x80 before macMCP sees it (a 0x80 inside a valid UTF-8 character is not counted, and base64 or quoted-printable parts are unaffected); complete says whether Mail had finished downloading the message — the fetch waits for it and reports a fragment as one rather than passing it off as the message — and complete_basis says what that rests on: \"bytes\" when the bytes reach message_size on their own, \"wire\" when they only reach it once each LF is counted as the CRLF it stood for (right for a server-side message, but a local draft is sized in LF units, so the note then says how many bytes would still be missing under that reading), \"wire+terminated\" when that reading is confirmed by the message being a multipart that ends with the \"--boundary--\" line closing it — which no fragment carries, whatever its bytes add up to — \"unterminated\" for a multipart on the wire reading that does NOT end where it says it ends, which is NOT complete, \"terminated\" when the bytes do not reach message_size but the message is a multipart that ends with its closing line and has content in every part, so the size is taken to be overstated, \"short\" for a fragment, \"unchecked\" when Mail would not report a size, \"none\" for no bytes at all. message_size is Mail's own size, or null when Mail would not report it, in which case complete means \"nothing contradicts it\" rather than a verified match. Errors rather than returning an empty string when Mail has none of the message yet. Use mail_save_attachment instead when the goal is just to extract attachments",
                 inputSchema: schema(
                     properties: [
                         "message_id": stringOrIntProp("Numeric message ID from mail_get_emails or mail_search, or an RFC Message-ID"),

@@ -53,6 +53,10 @@ enum MIME {
         /// is nothing in it. `MIME.Report` carries the same fact for the message
         /// as a whole, which is what reaches a caller.
         var unparsed = false
+        /// Set when the part carries `X-Apple-Content-Length`, which Mail puts
+        /// on a part whose body it has taken out of the message file. Mail drops
+        /// the header when it puts the body back.
+        var bodyRemovedByMail = false
 
         var isMultipart: Bool { contentType.hasPrefix("multipart/") }
 
@@ -345,6 +349,7 @@ enum MIME {
         }
         part.contentID = headers["content-id"]?
             .trimmingCharacters(in: CharacterSet(charactersIn: "<> \t"))
+        part.bodyRemovedByMail = headers["x-apple-content-length"] != nil
         return part
     }
 
@@ -437,6 +442,29 @@ enum MIME {
             start -= 1
         }
         return false
+    }
+
+    /// Whether a message was read to the bottom and every part in it has its
+    /// content.
+    ///
+    /// The close-delimiter does not say this: Mail leaves the delimiters in
+    /// place around a part whose body it has removed or does not have. A blank
+    /// body counts as missing, so a message with a genuinely empty part is not
+    /// vouched for.
+    static func everyPartHasContent(_ data: Data) -> Bool {
+        let parsed = parseReporting(data)
+        guard parsed.report.complete else { return false }
+        var stack = [parsed.part]
+        while let part = stack.popLast() {
+            if part.bodyRemovedByMail { return false }
+            if part.isMultipart {
+                if part.parts.isEmpty { return false }
+                stack.append(contentsOf: part.parts)
+            } else if part.body.allSatisfy({ $0 == 0x20 || (0x09...0x0D).contains($0) }) {
+                return false
+            }
+        }
+        return true
     }
 
     /// How far back from the end `multipartIsTerminated` looks for the
